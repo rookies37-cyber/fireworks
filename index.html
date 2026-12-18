@@ -1,0 +1,1418 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+<meta name="color-scheme" content="dark" />
+<link rel="icon" href="data:," />
+<title>放煙火互動工具</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html { margin: 0; background: #050816; overflow-x: hidden; overscroll-behavior-y: contain; }
+  body {
+    margin: 0; background: #050816;
+    font-family: "PingFang TC", "Microsoft JhengHei", "Noto Sans TC", system-ui, sans-serif;
+    color: #f4f6ff; user-select: none; -webkit-user-select: none;
+    /* page scrolls vertically so the small camera preview below the stage
+       can be swiped into view / back out; the canvas itself is touch-action:
+       none, so tapping/dragging fireworks never scrolls the page */
+    touch-action: pan-y;
+  }
+  /* main stage (fireworks only): ALWAYS full screen. Opening the camera /
+     test panel never shrinks it — the preview lives below it, off-screen
+     until the user swipes down or taps the handle. */
+  #stage { position: relative; height: 100vh; height: 100dvh; overflow: hidden; }
+  /* thin edge strips: swiping here (or on the handle / test panel) scrolls
+     the page; swiping on the fireworks canvas does not */
+  .edgeSwipe { position: absolute; top: 0; bottom: 0; width: 16px; z-index: 6; touch-action: pan-y; }
+  #edgeL { left: 0; } #edgeR { right: 0; }
+  /* handle to reveal / hide / expand the camera preview */
+  #camHandle {
+    display: none; position: absolute; right: 8px; top: 50%; z-index: 8;
+    transform: translateY(-50%); writing-mode: vertical-rl;
+    padding: 14px 7px; border-radius: 999px; cursor: pointer;
+    border: 1.5px solid rgba(255,215,106,.65); background: rgba(10,15,40,.72);
+    color: #ffe9a8; font: inherit; font-size: 12.5px; font-weight: 800;
+    letter-spacing: .14em; backdrop-filter: blur(6px); touch-action: pan-y;
+  }
+  #camHandle.on { display: block; }
+  #camHandle.pulse { animation: handlePulse 1.1s ease-in-out 3; }
+  @keyframes handlePulse {
+    0%, 100% { background: rgba(10,15,40,.72); }
+    50% { background: rgba(255,183,47,.45); }
+  }
+  @media (prefers-reduced-motion: reduce) { #camHandle.pulse { animation: none; } }
+  #sky { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
+
+  /* ---------- top hint ---------- */
+  #hint {
+    position: absolute; top: calc(10px + env(safe-area-inset-top, 0px)); left: 50%;
+    transform: translateX(-50%); z-index: 5; pointer-events: none;
+    max-width: min(92vw, 560px); text-align: center;
+    background: rgba(8, 12, 34, .55); border: 1px solid rgba(160, 180, 255, .28);
+    border-radius: 999px; padding: 8px 18px; font-size: 15px; font-weight: 600;
+    letter-spacing: .04em; backdrop-filter: blur(6px); white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; transition: opacity .4s;
+  }
+  #hint b { color: #ffd76a; }
+  #count {
+    position: absolute; top: calc(10px + env(safe-area-inset-top, 0px)); left: 12px; z-index: 5;
+    pointer-events: none; font-size: 13px; color: rgba(220,228,255,.75);
+    background: rgba(8,12,34,.45); border-radius: 999px; padding: 6px 12px;
+    border: 1px solid rgba(160,180,255,.18); backdrop-filter: blur(6px);
+  }
+
+  /* ---------- camera test panel: small, BELOW the full-screen stage.
+     Swipe down to see it, swipe up to hide it off-screen. Collapsed it
+     takes no space at all; hand tracking keeps running either way (the
+     video stays in the DOM, just clipped, so frames keep flowing). --- */
+  #camPanel {
+    display: none; background: #070b24; touch-action: pan-y;
+    border-top: 1.5px solid rgba(255,215,106,.45);
+    padding-bottom: calc(10px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+  }
+  #camPanel.on { display: block; }
+  #camPanel.on.collapsed {
+    height: 0; padding-bottom: 0; border-top: none; overflow: hidden;
+  }
+  #camGrab {
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    width: 100%; min-height: 34px; padding: 6px 12px 2px; cursor: pointer;
+    background: none; border: none; color: rgba(255,233,168,.85);
+    font: inherit; font-size: 12px; font-weight: 700; letter-spacing: .08em;
+    touch-action: pan-y;
+  }
+  #camGrab .grip {
+    width: 44px; height: 5px; border-radius: 999px; flex: 0 0 auto;
+    background: rgba(255,215,106,.55);
+  }
+  #camRow {
+    display: flex; align-items: center; justify-content: center; gap: 12px;
+    padding: 4px 14px 2px;
+  }
+  #camWrap {
+    position: relative; flex: 0 0 auto;
+    width: min(40vw, 200px); max-height: 18dvh; aspect-ratio: 4/3;
+    border-radius: 12px; overflow: hidden;
+    border: 2px solid rgba(255,215,106,.65); background: #0a0f28;
+  }
+  #cam { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); display: block; }
+  #camOverlay { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #camTag {
+    position: absolute; top: 5px; left: 5px; padding: 2px 8px; border-radius: 999px;
+    background: rgba(4,6,20,.72); font-size: 10.5px; font-weight: 700; letter-spacing: .05em;
+    color: #ffe9a8; pointer-events: none;
+  }
+  #camInfo {
+    flex: 0 1 340px; min-width: 0; display: flex; flex-direction: column;
+    justify-content: center; gap: 4px;
+  }
+  #camTitle { font-size: 13px; font-weight: 800; letter-spacing: .06em; color: #ffe9a8; }
+  #handState { font-size: 20px; font-weight: 900; letter-spacing: .05em; color: #fff; line-height: 1.25; }
+  #handState.fist { color: #ffd76a; }
+  #handState.open { color: #7dffb0; }
+  #camHelp { font-size: 12.5px; line-height: 1.55; color: rgba(215,224,255,.82); }
+  #btnCollapseCam {
+    align-self: flex-start; margin-top: 4px; min-height: 34px; padding: 5px 14px;
+    border-radius: 999px; cursor: pointer; font: inherit;
+    font-size: 12.5px; font-weight: 800; letter-spacing: .04em;
+    border: 1.5px solid rgba(255,215,106,.6); background: rgba(255,183,47,.14);
+    color: #ffe9a8; touch-action: pan-y;
+  }
+
+  /* ---------- bottom controls ---------- */
+  #bar {
+    position: absolute; left: 0; right: 0; bottom: 0; z-index: 7;
+    padding: 10px 12px calc(10px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+    background: linear-gradient(transparent, rgba(3,5,18,.82) 38%);
+    touch-action: pan-y; /* swiping from the control bar scrolls to the preview */
+  }
+  #sens { touch-action: pan-y; /* horizontal drag adjusts, vertical swipe scrolls */ }
+  #btnRow { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; max-width: 720px; margin: 0 auto; }
+  .ctl {
+    flex: 1 1 0; min-width: 74px; max-width: 168px; min-height: 56px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+    border-radius: 16px; border: 1.5px solid rgba(160,180,255,.35);
+    background: rgba(16,22,52,.72); color: #eef1ff; font: inherit; cursor: pointer;
+    backdrop-filter: blur(8px); transition: background .2s, border-color .2s, transform .08s;
+    padding: 6px 4px;
+  }
+  .ctl:active { transform: scale(.96); }
+  .ctl .ic { font-size: 21px; line-height: 1.1; }
+  .ctl .lb { font-size: 13.5px; font-weight: 700; letter-spacing: .05em; }
+  .ctl .st { font-size: 11px; color: rgba(210,220,255,.65); }
+  .ctl.on { background: rgba(255,183,47,.20); border-color: #ffd76a; }
+  .ctl.on .st { color: #ffd76a; }
+  .ctl.busy { opacity: .65; pointer-events: none; }
+
+  #micPanel {
+    display: none; max-width: 720px; margin: 0 auto 10px; padding: 10px 14px;
+    background: rgba(10,15,40,.78); border: 1px solid rgba(160,180,255,.28);
+    border-radius: 16px; backdrop-filter: blur(8px);
+  }
+  #micPanel.on { display: block; }
+  #micPanel .row { display: flex; align-items: center; gap: 12px; }
+  #micPanel label { font-size: 13.5px; font-weight: 700; white-space: nowrap; }
+  #sens { flex: 1; height: 36px; accent-color: #ffd76a; }
+  #meterWrap { flex: 1; height: 14px; border-radius: 999px; background: rgba(255,255,255,.12); overflow: hidden; position: relative; }
+  #meter { height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(90deg,#37e0a0,#ffd76a 65%,#ff5d73); transition: width .05s linear; }
+  #meterMark { position: absolute; top: 0; bottom: 0; width: 2.5px; background: #fff; box-shadow: 0 0 6px #fff; }
+  #micPanel .cap { font-size: 12px; color: rgba(210,220,255,.7); margin-top: 4px; }
+
+  #privacy {
+    text-align: center; font-size: 11.5px; color: rgba(200,212,255,.55);
+    margin-top: 8px; letter-spacing: .03em;
+  }
+
+  /* ---------- toast ---------- */
+  #toast {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%) scale(.96);
+    z-index: 20; width: min(90vw, 420px); padding: 22px 22px 18px; text-align: center;
+    background: rgba(13,18,46,.96); border: 1.5px solid rgba(255,215,106,.55);
+    border-radius: 20px; box-shadow: 0 18px 60px rgba(0,0,0,.65);
+    display: none;
+  }
+  #toast.show { display: block; }
+  #toast h2 { margin: 0 0 8px; font-size: 19px; }
+  #toast p { margin: 0 0 16px; font-size: 14.5px; line-height: 1.65; color: #d7defc; }
+  #toast .tbtns { display: flex; gap: 10px; justify-content: center; }
+  #toast button {
+    min-height: 48px; padding: 0 22px; border-radius: 999px; font: inherit;
+    font-size: 15px; font-weight: 800; cursor: pointer; border: none;
+  }
+  #toastRetry { background: #ffd76a; color: #231a02; }
+  #toastClose { background: rgba(255,255,255,.14); color: #fff; }
+
+  @media (max-width: 480px) {
+    #hint { font-size: 13.5px; padding: 8px 16px; white-space: normal; border-radius: 20px; line-height: 1.5; width: calc(100vw - 24px); }
+    #count { display: none; }
+    .ctl { min-height: 54px; min-width: 68px; border-radius: 14px; }
+    .ctl .ic { font-size: 19px; }
+    .ctl .lb { font-size: 12.5px; }
+    #camRow { gap: 10px; padding-left: 10px; padding-right: 10px; }
+    #camWrap { width: min(40vw, 168px); }
+    #handState { font-size: 18px; }
+    #camHelp { font-size: 12px; }
+    #camHandle { right: 5px; font-size: 12px; padding: 12px 6px; }
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="sky"></canvas>
+  <div class="edgeSwipe" id="edgeL" aria-hidden="true"></div>
+  <div class="edgeSwipe" id="edgeR" aria-hidden="true"></div>
+  <button id="camHandle" type="button" aria-label="顯示或隱藏手勢測試預覽">手勢預覽 ⌄</button>
+
+  <div id="count">已施放 0 發</div>
+  <div id="hint">點一下夜空放煙火 🎆 開鏡頭握拳張開、張開晃動連放，或開麥克風小聲喊「<b>碰！</b>」</div>
+
+  <div id="bar">
+    <div id="micPanel">
+      <div class="row">
+        <label for="sens">靈敏度</label>
+        <input id="sens" type="range" min="1" max="10" step="1" value="8" />
+      </div>
+      <div class="row" style="margin-top:2px">
+        <label>音量</label>
+        <div id="meterWrap"><div id="meter"></div><div id="meterMark"></div></div>
+      </div>
+      <div class="cap">小聲喊「碰！」或輕拍手，音量衝過白線就施放一發大的，不用喊大聲。太容易誤觸就把靈敏度調低。</div>
+    </div>
+
+    <div id="btnRow">
+      <button class="ctl" id="btnCam" type="button">
+        <span class="ic">✋</span><span class="lb">鏡頭手勢</span><span class="st" id="stCam">未開啟</span>
+      </button>
+      <button class="ctl" id="btnMic" type="button">
+        <span class="ic">🎤</span><span class="lb">麥克風</span><span class="st" id="stMic">未開啟</span>
+      </button>
+      <button class="ctl on" id="btnSound" type="button">
+        <span class="ic" id="icSound">🔊</span><span class="lb">音效</span><span class="st" id="stSound">開啟</span>
+      </button>
+      <button class="ctl" id="btnFull" type="button">
+        <span class="ic">⛶</span><span class="lb">全螢幕</span><span class="st">點我放大</span>
+      </button>
+    </div>
+    <div id="privacy">鏡頭與麥克風只在你的裝置上即時分析，不錄影、不錄音、不上傳。</div>
+  </div>
+
+  <div id="toast" role="alertdialog" aria-live="polite">
+    <h2 id="toastTitle"></h2>
+    <p id="toastMsg"></p>
+    <div class="tbtns">
+      <button id="toastRetry" type="button">再試一次</button>
+      <button id="toastClose" type="button">先不用</button>
+    </div>
+  </div>
+</div>
+
+<div id="camPanel">
+  <button id="camGrab" type="button" aria-label="往上滑或點此回到煙火全螢幕">
+    <span class="grip"></span><span>往上滑回煙火全螢幕 ⌃</span><span class="grip"></span>
+  </button>
+  <div id="camRow">
+    <div id="camWrap">
+      <video id="cam" playsinline muted></video>
+      <canvas id="camOverlay"></canvas>
+      <div id="camTag">鏡頭預覽</div>
+    </div>
+    <div id="camInfo">
+      <div id="camTitle">✋ 手勢測試區</div>
+      <div id="handState">找手中…</div>
+      <div id="camHelp">把手放進左邊小畫面測試：握拳後張開手掌放一發；保持張開並左右、上下晃動，就會在手掌位置連續施放，停下來或握拳就停止。預覽藏起來時手勢照常運作。</div>
+      <button id="btnCollapseCam" type="button">收合預覽 ⌃</button>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  /* ================= canvas & scene ================= */
+  var stage = document.getElementById("stage");
+  var canvas = document.getElementById("sky");
+  var ctx = canvas.getContext("2d");
+  var W = 0, H = 0, DPR = 1, waterY = 0, horizonY = 0;
+  var stars = [], buildings = [], bridgeLights = [];
+
+  function seededRand(seed) {
+    var s = seed >>> 0;
+    return function () { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+  }
+
+  function buildScene() {
+    var rnd = seededRand(20261218);
+    stars = [];
+    var nStar = Math.round(W * H / 6500);
+    for (var i = 0; i < nStar; i++) {
+      stars.push({ x: rnd() * W, y: rnd() * horizonY * 0.92, r: 0.5 + rnd() * 1.4,
+                   tw: rnd() * Math.PI * 2, sp: 0.4 + rnd() * 1.6 });
+    }
+    buildings = [];
+    var x = -10;
+    while (x < W + 10) {
+      var bw = 26 + rnd() * 58;
+      var bh = horizonY * (0.10 + rnd() * 0.30);
+      if (rnd() < 0.12) bh = horizonY * (0.42 + rnd() * 0.16); // occasional tower
+      var wins = [];
+      var cols = Math.max(2, Math.floor(bw / 11)), rows = Math.max(2, Math.floor(bh / 14));
+      for (var c = 0; c < cols; c++) for (var r = 0; r < rows; r++) {
+        if (rnd() < 0.42) wins.push({ cx: c, ry: r, warm: rnd() < 0.8, a: 0.35 + rnd() * 0.65 });
+      }
+      buildings.push({ x: x, w: bw, h: bh, cols: cols, rows: rows, wins: wins,
+                       ant: rnd() < 0.3, hue: rnd() });
+      x += bw + 2 + rnd() * 8;
+    }
+    bridgeLights = [];
+    for (var t = 0; t <= 1.0001; t += 0.045) bridgeLights.push(t);
+  }
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = stage.clientWidth; H = stage.clientHeight;
+    canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    horizonY = H * (W < H ? 0.715 : 0.80);
+    waterY = horizonY + 4;
+    buildScene();
+  }
+  window.addEventListener("resize", resize);
+  if (window.ResizeObserver) new ResizeObserver(resize).observe(stage);
+  resize();
+
+  var isMobile = Math.min(W, H) < 700 || /Android|iPhone|iPad/i.test(navigator.userAgent);
+  var MAX_PARTICLES = isMobile ? 1500 : 2800;
+  var perfScale = 1; // auto-degrades on slow devices so phones stay smooth
+
+  function drawBackground(now) {
+    var g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, "#03051a");
+    var hz = horizonY / H;
+    g.addColorStop(0.45, "#0a1030");
+    g.addColorStop(Math.max(0.5, hz - 0.08), "#16204e");
+    g.addColorStop(hz, "#1d2a5e");
+    g.addColorStop(Math.min(0.99, hz + 0.006), "#0b1436");
+    g.addColorStop(1, "#04061a");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    // moon
+    var mx = W * 0.855, my = H * 0.13, mr = Math.min(W, H) * 0.032 + 10;
+    var mg = ctx.createRadialGradient(mx, my, mr * 0.4, mx, my, mr * 3.4);
+    mg.addColorStop(0, "rgba(255,244,200,0.35)");
+    mg.addColorStop(1, "rgba(255,244,200,0)");
+    ctx.fillStyle = mg;
+    ctx.beginPath(); ctx.arc(mx, my, mr * 3.4, 0, 6.2832); ctx.fill();
+    ctx.fillStyle = "#fdf3cf";
+    ctx.beginPath(); ctx.arc(mx, my, mr, 0, 6.2832); ctx.fill();
+    ctx.fillStyle = "rgba(230,214,160,0.55)";
+    ctx.beginPath(); ctx.arc(mx - mr * 0.3, my - mr * 0.15, mr * 0.18, 0, 6.2832); ctx.fill();
+    ctx.beginPath(); ctx.arc(mx + mr * 0.25, my + mr * 0.35, mr * 0.13, 0, 6.2832); ctx.fill();
+
+    // stars
+    for (var i = 0; i < stars.length; i++) {
+      var s = stars[i];
+      var a = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(s.tw + now * 0.001 * s.sp));
+      ctx.globalAlpha = a;
+      ctx.fillStyle = "#dfe8ff";
+      ctx.fillRect(s.x, s.y, s.r, s.r);
+    }
+    ctx.globalAlpha = 1;
+
+    // distant hills
+    ctx.fillStyle = "#0d1638";
+    ctx.beginPath();
+    ctx.moveTo(0, horizonY);
+    for (var hx = 0; hx <= W; hx += 24) {
+      ctx.lineTo(hx, horizonY - horizonY * 0.055 * (0.6 + 0.4 * Math.sin(hx * 0.004 + 2.1)) - 6);
+    }
+    ctx.lineTo(W, horizonY); ctx.closePath(); ctx.fill();
+
+    // city skyline
+    for (var b = 0; b < buildings.length; b++) {
+      var bd = buildings[b];
+      var top = horizonY - bd.h;
+      ctx.fillStyle = bd.hue < 0.5 ? "#070d26" : "#0a1230";
+      ctx.fillRect(bd.x, top, bd.w, bd.h + 2);
+      if (bd.ant) {
+        ctx.strokeStyle = "rgba(120,140,210,0.7)"; ctx.lineWidth = 1.4;
+        ctx.beginPath(); ctx.moveTo(bd.x + bd.w / 2, top); ctx.lineTo(bd.x + bd.w / 2, top - 13); ctx.stroke();
+        if (Math.sin(now * 0.0024 + bd.x) > 0.25) {
+          ctx.fillStyle = "#ff5468";
+          ctx.beginPath(); ctx.arc(bd.x + bd.w / 2, top - 14, 2, 0, 6.2832); ctx.fill();
+        }
+      }
+      var cw = bd.w / bd.cols, ch = bd.h / bd.rows;
+      for (var k = 0; k < bd.wins.length; k++) {
+        var wn = bd.wins[k];
+        ctx.globalAlpha = wn.a;
+        ctx.fillStyle = wn.warm ? "#ffd98a" : "#bfe2ff";
+        ctx.fillRect(bd.x + wn.cx * cw + cw * 0.28, top + wn.ry * ch + ch * 0.3, cw * 0.42, ch * 0.4);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // bridge (single arch, lit) spanning lower third
+    var bx0 = W * 0.06, bx1 = W * 0.94, deckY = horizonY - H * 0.012;
+    var archH = H * 0.105;
+    ctx.strokeStyle = "rgba(235,242,255,0.92)";
+    ctx.lineWidth = Math.max(2.4, H * 0.004);
+    ctx.beginPath();
+    for (var t = 0; t <= 1.0001; t += 0.02) {
+      var px = bx0 + (bx1 - bx0) * t;
+      var py = deckY - Math.sin(t * Math.PI) * archH;
+      if (t === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+    // hangers
+    ctx.strokeStyle = "rgba(200,215,255,0.5)"; ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (var t2 = 0.06; t2 < 0.96; t2 += 0.055) {
+      var hx2 = bx0 + (bx1 - bx0) * t2;
+      var hy2 = deckY - Math.sin(t2 * Math.PI) * archH;
+      ctx.moveTo(hx2, hy2); ctx.lineTo(hx2, deckY);
+    }
+    ctx.stroke();
+    // deck
+    ctx.strokeStyle = "rgba(220,232,255,0.95)";
+    ctx.lineWidth = Math.max(3, H * 0.005);
+    ctx.beginPath(); ctx.moveTo(bx0 - W * 0.03, deckY); ctx.lineTo(bx1 + W * 0.03, deckY); ctx.stroke();
+    // bridge lights
+    for (var li = 0; li < bridgeLights.length; li++) {
+      var lt = bridgeLights[li];
+      var lx = bx0 + (bx1 - bx0) * lt;
+      var ly = deckY - Math.sin(lt * Math.PI) * archH;
+      ctx.fillStyle = "#ffe9a8";
+      ctx.beginPath(); ctx.arc(lx, ly - 2, 1.9, 0, 6.2832); ctx.fill();
+      ctx.fillStyle = "rgba(255,220,140,0.9)";
+      ctx.beginPath(); ctx.arc(lx, deckY - 3, 1.6, 0, 6.2832); ctx.fill();
+    }
+
+    // bridge reflection in the water (mirrored arch + light streaks)
+    ctx.strokeStyle = "rgba(255,233,168,0.20)";
+    ctx.lineWidth = Math.max(2, H * 0.0035);
+    ctx.beginPath();
+    for (var rt = 0; rt <= 1.0001; rt += 0.02) {
+      var rpx = bx0 + (bx1 - bx0) * rt;
+      var rpy = waterY + (Math.sin(rt * Math.PI) * archH + H * 0.012) * 0.34
+              + Math.sin(now * 0.005 + rt * 22) * 1.6;
+      if (rt === 0) ctx.moveTo(rpx, rpy); else ctx.lineTo(rpx, rpy);
+    }
+    ctx.stroke();
+    for (var rli = 0; rli < bridgeLights.length; rli += 2) {
+      var rlx = bx0 + (bx1 - bx0) * bridgeLights[rli]
+              + Math.sin(now * 0.004 + rli * 1.9) * 2.5;
+      ctx.globalAlpha = 0.13 + 0.08 * Math.sin(now * 0.005 + rli * 2.1);
+      ctx.fillStyle = "#ffe9a8";
+      ctx.fillRect(rlx - 1.1, waterY + 2, 2.2, (H - waterY) * 0.42);
+    }
+    ctx.globalAlpha = 1;
+
+    // water shimmer
+    var wg = ctx.createLinearGradient(0, waterY, 0, H);
+    wg.addColorStop(0, "rgba(70,100,200,0.20)");
+    wg.addColorStop(1, "rgba(10,16,50,0)");
+    ctx.fillStyle = wg;
+    ctx.fillRect(0, waterY, W, H - waterY);
+    // moon glitter path
+    for (var gi = 0; gi < 26; gi++) {
+      var gy = waterY + 4 + (H - waterY - 8) * (gi / 26);
+      var gw = 8 + gi * 2.4 + Math.sin(now * 0.003 + gi * 1.7) * 7;
+      ctx.globalAlpha = 0.10 + 0.10 * (0.5 + 0.5 * Math.sin(now * 0.004 + gi * 2.3));
+      ctx.fillStyle = "#ffeec0";
+      ctx.fillRect(mx - gw / 2 + Math.sin(now * 0.002 + gi) * 6, gy, gw, 1.6);
+    }
+    // city light reflections
+    for (var ri = 0; ri < buildings.length; ri += 2) {
+      var rb = buildings[ri];
+      var rx = rb.x + rb.w / 2 + Math.sin(now * 0.0028 + ri * 1.3) * 3;
+      ctx.globalAlpha = 0.10 + 0.07 * Math.sin(now * 0.0035 + ri);
+      ctx.fillStyle = "#ffcf7d";
+      ctx.fillRect(rx - 1.2, waterY + 3, 2.4, (H - waterY) * 0.55);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /* ================= audio synth ================= */
+  var audioCtx = null, masterGain = null, soundOn = true;
+  var micIgnoreUntil = 0;
+
+  function ensureAudio() {
+    if (!audioCtx) {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return false;
+      audioCtx = new AC();
+      masterGain = audioCtx.createGain();
+      masterGain.gain.value = 0.85;
+      // gentle compressor so big salvos don't clip harshly
+      var comp = audioCtx.createDynamicsCompressor();
+      comp.threshold.value = -18; comp.ratio.value = 6;
+      masterGain.connect(comp); comp.connect(audioCtx.destination);
+    }
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    return true;
+  }
+
+  function noiseBuffer(dur) {
+    var len = Math.max(1, Math.floor(audioCtx.sampleRate * dur));
+    var buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+    var d = buf.getChannelData(0);
+    for (var i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    return buf;
+  }
+
+  function playWhoosh(dur) {
+    if (!soundOn || !audioCtx) return;
+    var t = audioCtx.currentTime;
+    var src = audioCtx.createBufferSource(); src.buffer = noiseBuffer(dur + 0.1);
+    var bp = audioCtx.createBiquadFilter(); bp.type = "bandpass"; bp.Q.value = 6;
+    bp.frequency.setValueAtTime(500, t);
+    bp.frequency.exponentialRampToValueAtTime(2600, t + dur * 0.85);
+    var g = audioCtx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.10, t + dur * 0.5);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(bp); bp.connect(g); g.connect(masterGain);
+    src.start(t); src.stop(t + dur + 0.05);
+  }
+
+  function playBoom(big) {
+    if (!soundOn || !audioCtx) return;
+    micIgnoreUntil = performance.now() + 300; // don't let our own boom retrigger the mic
+    var t = audioCtx.currentTime;
+    var vol = big ? 0.85 : 0.55;
+    // low thump
+    var osc = audioCtx.createOscillator(); osc.type = "sine";
+    osc.frequency.setValueAtTime(big ? 130 : 160, t);
+    osc.frequency.exponentialRampToValueAtTime(38, t + 0.55);
+    var og = audioCtx.createGain();
+    og.gain.setValueAtTime(vol, t);
+    og.gain.exponentialRampToValueAtTime(0.0001, t + 0.7);
+    osc.connect(og); og.connect(masterGain);
+    osc.start(t); osc.stop(t + 0.75);
+    // noise blast
+    var src = audioCtx.createBufferSource(); src.buffer = noiseBuffer(1.1);
+    var lp = audioCtx.createBiquadFilter(); lp.type = "lowpass";
+    lp.frequency.setValueAtTime(3200, t);
+    lp.frequency.exponentialRampToValueAtTime(160, t + 0.8);
+    var ng = audioCtx.createGain();
+    ng.gain.setValueAtTime(vol * 0.8, t);
+    ng.gain.exponentialRampToValueAtTime(0.0001, t + 1.0);
+    src.connect(lp); lp.connect(ng); ng.connect(masterGain);
+    src.start(t); src.stop(t + 1.1);
+    // crackles
+    var n = big ? 26 : 15;
+    for (var i = 0; i < n; i++) {
+      var ct = t + 0.25 + Math.random() * 1.15;
+      var cs = audioCtx.createBufferSource(); cs.buffer = noiseBuffer(0.03);
+      var hp = audioCtx.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 2400;
+      var cg = audioCtx.createGain();
+      cg.gain.setValueAtTime(0.05 + Math.random() * 0.10, ct);
+      cg.gain.exponentialRampToValueAtTime(0.0001, ct + 0.035);
+      cs.connect(hp); hp.connect(cg); cg.connect(masterGain);
+      cs.start(ct); cs.stop(ct + 0.05);
+    }
+  }
+
+  /* ================= fireworks ================= */
+  var CHARS = ["*", "✳", "x", "o", "+", "·", "-", "✦", "°", "•"];
+  var PALETTES = [
+    ["#ffd76a", "#ffb02e", "#fff3c4"],                       // gold
+    ["#ff6fae", "#ff9ecb", "#ffd3e8"],                       // pink
+    ["#b388ff", "#8e6bff", "#e2d4ff"],                       // purple
+    ["#4de3ff", "#2bb7ff", "#c8f6ff"],                       // cyan-blue
+    ["#6dffa8", "#2fe08a", "#d2ffe2"],                       // green
+    ["#ff7a59", "#ffb02e", "#ffe3b3"],                       // orange
+    ["#ff5d73", "#ff8fa3", "#ffd9de"],                       // red-pink
+    ["#ffffff", "#ffe9a8", "#cfe0ff"]                        // silver-gold
+  ];
+  var RAINBOW = ["#ff6fae", "#b388ff", "#4de3ff", "#6dffa8", "#ffd76a", "#ff7a59"];
+
+  var rockets = [], particles = [], flashes = [];
+  var launched = 0;
+  var countEl = document.getElementById("count");
+
+  function pick(a) { return a[Math.floor(Math.random() * a.length)]; }
+
+  function addParticle(p) {
+    if (particles.length >= MAX_PARTICLES * perfScale) return;
+    p.trail = [];
+    particles.push(p);
+  }
+
+  function explode(x, y, opts) {
+    opts = opts || {};
+    var scale = opts.scale || 1;
+    var type = opts.type || pick(["senrin", "senrin", "senrin", "sphere", "sphere", "willow", "strobe", "ring", "double"]);
+    var pal = pick(PALETTES);
+    var base = Math.min(W, H);
+    flashes.push({ x: x, y: y, r: base * 0.24 * scale, life: 1, color: pal[0] });
+    // wide sky glow so the whole sky lights up at the burst, like the video
+    flashes.push({ x: x, y: y, r: base * 0.62 * scale, life: 0.55, color: pal[0], alphaMul: 0.32 });
+    playBoom(scale > 1.15);
+
+    function spawn(angle, speed, color, life, grav, drag, size, twinkle, chSet) {
+      addParticle({
+        x: x, y: y,
+        vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
+        life: life, maxLife: life, color: color,
+        grav: grav, drag: drag, size: size,
+        ch: chSet ? pick(chSet) : pick(CHARS), twinkle: twinkle || 0,
+        twPh: Math.random() * 6.28, ember: Math.random() < 0.38
+      });
+    }
+    // colourful senrin sub-bursts blooming inside the main shell
+    function subBursts(count, spread, mEach) {
+      for (var sIdx = 0; sIdx < count; sIdx++) {
+        var sa = Math.random() * 6.2832, sr = Math.random() * spread;
+        var sx = x + Math.cos(sa) * sr, sy = y + Math.sin(sa) * sr;
+        var col = pick(RAINBOW);
+        for (var k = 0; k < mEach; k++) {
+          var aa = (k / mEach) * 6.2832;
+          var ss = base * 0.07 * scale * (0.7 + Math.random() * 0.55);
+          addParticle({ x: sx, y: sy, vx: Math.cos(aa) * ss, vy: Math.sin(aa) * ss,
+            life: 1.0 + Math.random() * 0.7, maxLife: 1.7, color: col,
+            grav: base * 0.06, drag: 0.90, size: 10 + Math.random() * 7,
+            ch: pick(CHARS), twinkle: 0.35, twPh: Math.random() * 6.28,
+            ember: Math.random() < 0.3 });
+        }
+      }
+    }
+
+    var i, a, sp;
+    if (type === "sphere") {
+      var n = Math.round((isMobile ? 150 : 240) * scale);
+      for (i = 0; i < n; i++) {
+        a = Math.random() * 6.2832;
+        sp = (0.25 + Math.pow(Math.random(), 0.55) * 0.75) * base * 0.38 * scale;
+        spawn(a, sp, pick(pal), 1.25 + Math.random() * 1.0, base * 0.10, 0.90, 12 + Math.random() * 10, 0.25);
+      }
+      // bright gold outer ring of star/dash glyphs, as in the reference video
+      var ringN = Math.round(n * 0.5);
+      for (i = 0; i < ringN; i++) {
+        a = (i / ringN) * 6.2832 + Math.random() * 0.04;
+        sp = base * 0.40 * scale * (0.93 + Math.random() * 0.1);
+        spawn(a, sp, pick(["#ffd76a", "#fff3c4", "#ffb02e"]), 1.4 + Math.random() * 0.6,
+              base * 0.09, 0.92, 13 + Math.random() * 8, 0.2, ["*", "✦", "-", "✳"]);
+      }
+      subBursts(isMobile ? 7 : 11, base * 0.20 * scale, isMobile ? 10 : 14);
+    } else if (type === "willow") {
+      var n2 = Math.round((isMobile ? 115 : 185) * scale);
+      for (i = 0; i < n2; i++) {
+        a = Math.random() * 6.2832;
+        sp = (0.55 + Math.random() * 0.45) * base * 0.33 * scale;
+        spawn(a, sp, pick(["#ffd76a", "#ffb02e", "#fff0bd"]), 2.4 + Math.random() * 1.4,
+              base * 0.16, 0.94, 11 + Math.random() * 8, 0.55, ["*", "-", "·", "✦"]);
+      }
+    } else if (type === "senrin") {
+      // outer gold ring + many small coloured sub-bursts inside (the video's look)
+      var n3 = Math.round((isMobile ? 115 : 175) * scale);
+      for (i = 0; i < n3; i++) {
+        a = (i / n3) * 6.2832 + Math.random() * 0.04;
+        sp = base * 0.41 * scale * (0.93 + Math.random() * 0.1);
+        spawn(a, sp, pick(["#ffd76a", "#fff3c4", "#ffb02e"]), 1.5 + Math.random() * 0.6,
+              base * 0.09, 0.92, 13 + Math.random() * 8, 0.2, ["*", "✦", "-", "✳"]);
+      }
+      var n3b = Math.round(n3 * 0.55);
+      for (i = 0; i < n3b; i++) {
+        a = Math.random() * 6.2832;
+        sp = base * 0.30 * scale * (0.8 + Math.random() * 0.25);
+        spawn(a, sp, pick(pal), 1.3 + Math.random() * 0.7, base * 0.09, 0.91,
+              11 + Math.random() * 7, 0.3);
+      }
+      subBursts(isMobile ? 15 : 23, base * 0.24 * scale, isMobile ? 12 : 17);
+    } else if (type === "strobe") {
+      var n4 = Math.round((isMobile ? 130 : 205) * scale);
+      for (i = 0; i < n4; i++) {
+        a = Math.random() * 6.2832;
+        sp = (0.3 + Math.random() * 0.7) * base * 0.35 * scale;
+        spawn(a, sp, pick(pal.concat(["#ffffff"])), 2.0 + Math.random() * 1.3,
+              base * 0.12, 0.92, 11 + Math.random() * 9, 1);
+      }
+      subBursts(isMobile ? 6 : 9, base * 0.18 * scale, isMobile ? 9 : 13);
+    } else if (type === "ring") {
+      var n5 = Math.round((isMobile ? 110 : 170) * scale);
+      var tilt = Math.random() * 0.7 - 0.35;
+      for (i = 0; i < n5; i++) {
+        a = (i / n5) * 6.2832;
+        sp = base * 0.39 * scale;
+        addParticle({ x: x, y: y,
+          vx: Math.cos(a) * sp, vy: Math.sin(a) * sp * Math.cos(tilt),
+          life: 1.4 + Math.random() * 0.5, maxLife: 1.9, color: pick(pal),
+          grav: base * 0.07, drag: 0.93, size: 12 + Math.random() * 7,
+          ch: pick(["*", "✦", "o", "+"]), twinkle: 0.2, twPh: Math.random() * 6.28,
+          ember: Math.random() < 0.3 });
+      }
+    } else { // double sphere, two colours
+      var pal2 = pick(PALETTES);
+      var n6 = Math.round((isMobile ? 105 : 165) * scale);
+      for (i = 0; i < n6; i++) {
+        a = Math.random() * 6.2832;
+        sp = base * 0.39 * scale * (0.9 + Math.random() * 0.12);
+        spawn(a, sp, pick(pal), 1.35 + Math.random() * 0.7, base * 0.09, 0.91, 12 + Math.random() * 8, 0.25);
+      }
+      for (i = 0; i < n6 * 0.65; i++) {
+        a = Math.random() * 6.2832;
+        sp = base * 0.22 * scale * (0.85 + Math.random() * 0.2);
+        spawn(a, sp, pick(pal2), 1.1 + Math.random() * 0.6, base * 0.08, 0.91, 10 + Math.random() * 6, 0.3);
+      }
+    }
+  }
+
+  function launch(tx, ty, opts) {
+    opts = opts || {};
+    tx = Math.max(24, Math.min(W - 24, tx));
+    ty = Math.max(H * 0.06, Math.min(horizonY - 30, ty));
+    var sx = tx + (Math.random() * 60 - 30);
+    var sy = horizonY + 6;
+    var dist = sy - ty;
+    var dur = opts.fast ? 0.34 + dist / H * 0.35 : 0.75 + dist / H * 0.65;
+    rockets.push({ x: sx, y: sy, tx: tx, ty: ty, t: 0, dur: dur,
+                   scale: opts.scale || 1, type: opts.type || null, spark: 0 });
+    launched++;
+    countEl.textContent = "已施放 " + launched + " 發";
+    playWhoosh(dur);
+  }
+
+  function smallBurst(x, y) {
+    var pal = pick(PALETTES);
+    var base = Math.min(W, H);
+    flashes.push({ x: x, y: y, r: base * 0.07, life: 0.7, color: pal[0] });
+    for (var i = 0; i < (isMobile ? 16 : 24); i++) {
+      var a = Math.random() * 6.2832;
+      var sp = (0.3 + Math.random() * 0.7) * base * 0.13;
+      addParticle({ x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        life: 0.6 + Math.random() * 0.5, maxLife: 1.1, color: pick(pal),
+        grav: base * 0.10, drag: 0.90, size: 9 + Math.random() * 6,
+        ch: pick(CHARS), twinkle: 0.4, twPh: Math.random() * 6.28 });
+    }
+  }
+
+  /* ================= main loop ================= */
+  var lastT = performance.now();
+  var frameEMA = 16;
+
+  function frame(now) {
+    var dt = Math.min(0.05, (now - lastT) / 1000);
+    lastT = now;
+    frameEMA = frameEMA * 0.95 + dt * 1000 * 0.05;
+    if (frameEMA > 27 && perfScale > 0.45) perfScale = Math.max(0.45, perfScale - 0.01);
+    else if (frameEMA < 17.5 && perfScale < 1) perfScale = Math.min(1, perfScale + 0.004);
+    drawBackground(now);
+
+    // rockets
+    for (var i = rockets.length - 1; i >= 0; i--) {
+      var r = rockets[i];
+      r.t += dt;
+      var p = Math.min(1, r.t / r.dur);
+      var ease = 1 - Math.pow(1 - p, 2.2);
+      var px = r.x + (r.tx - r.x) * ease;
+      var py = r.y + (r.ty - r.y) * ease;
+      // trail sparks
+      r.spark -= dt;
+      if (r.spark <= 0) {
+        r.spark = 0.016;
+        addParticle({ x: px + (Math.random() * 4 - 2), y: py + 4,
+          vx: (Math.random() * 24 - 12), vy: 40 + Math.random() * 50,
+          life: 0.35 + Math.random() * 0.3, maxLife: 0.65,
+          color: pick(["#ffd76a", "#fff3c4", "#ffb02e"]),
+          grav: 60, drag: 0.96, size: 8 + Math.random() * 5,
+          ch: pick(["·", "-", "•", "*"]), twinkle: 0.5, twPh: Math.random() * 6.28 });
+      }
+      ctx.fillStyle = "#fff6d8";
+      ctx.shadowColor = "#ffd76a"; ctx.shadowBlur = 14;
+      ctx.beginPath(); ctx.arc(px, py, 2.6, 0, 6.2832); ctx.fill();
+      ctx.shadowBlur = 0;
+      if (py < waterY) { // rocket streak reflected on the water
+        var rry = waterY + (waterY - py) * 0.36;
+        if (rry < H - 2) {
+          ctx.globalAlpha = 0.5;
+          ctx.fillStyle = "#ffd76a";
+          ctx.fillRect(px - 7 + Math.sin(now * 0.01 + py * 0.05) * 3, rry, 14, 2);
+          ctx.globalAlpha = 1;
+        }
+      }
+      if (p >= 1) {
+        rockets.splice(i, 1);
+        explode(r.tx, r.ty, { scale: r.scale, type: r.type });
+      }
+    }
+
+    // explosion flashes
+    ctx.globalCompositeOperation = "lighter";
+    for (var f = flashes.length - 1; f >= 0; f--) {
+      var fl = flashes[f];
+      fl.life -= dt * 2.6;
+      if (fl.life <= 0) { flashes.splice(f, 1); continue; }
+      var am = fl.alphaMul || 1;
+      var fg = ctx.createRadialGradient(fl.x, fl.y, 0, fl.x, fl.y, fl.r);
+      fg.addColorStop(0, hexA(fl.color, 0.42 * am * fl.life));
+      fg.addColorStop(1, hexA(fl.color, 0));
+      ctx.fillStyle = fg;
+      ctx.beginPath(); ctx.arc(fl.x, fl.y, fl.r, 0, 6.2832); ctx.fill();
+      // reflection glow on the water, synced with the burst brightness
+      var ry = waterY + (waterY - fl.y) * 0.36;
+      if (ry < H) {
+        ctx.save();
+        ctx.translate(fl.x, ry); ctx.scale(1.15, 0.42);
+        var rg = ctx.createRadialGradient(0, 0, 0, 0, 0, fl.r);
+        rg.addColorStop(0, hexA(fl.color, 0.42 * am * fl.life));
+        rg.addColorStop(1, hexA(fl.color, 0));
+        ctx.fillStyle = rg;
+        ctx.beginPath(); ctx.arc(0, 0, fl.r, 0, 6.2832); ctx.fill();
+        ctx.restore();
+      }
+      if (am === 1) {
+        // the whole water surface lights up in the firework's colour,
+        // with rippling horizontal glints under the burst
+        var wgt = ctx.createLinearGradient(0, waterY, 0, H);
+        wgt.addColorStop(0, hexA(fl.color, 0.17 * fl.life));
+        wgt.addColorStop(1, hexA(fl.color, 0));
+        ctx.fillStyle = wgt;
+        ctx.fillRect(0, waterY, W, H - waterY);
+        ctx.fillStyle = fl.color;
+        for (var wk = 0; wk < 15; wk++) {
+          var wy = waterY + 3 + (H - waterY - 6) * (wk / 15);
+          var ww = fl.r * (0.55 + wk * 0.075) * (0.72 + 0.28 * Math.sin(now * 0.009 + wk * 2.4 + fl.x));
+          ctx.globalAlpha = 0.20 * fl.life * (1 - wk / 17);
+          ctx.fillRect(fl.x - ww / 2 + Math.sin(now * 0.006 + wk * 1.7) * 9, wy, ww, 2);
+        }
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    // particles (ASCII glyphs with trails + water reflection)
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    for (var j = particles.length - 1; j >= 0; j--) {
+      var pt = particles[j];
+      pt.life -= dt;
+      if (pt.life <= 0) {
+        particles.splice(j, 1);
+        // secondary flicker: some sparks die into a twinkling ember
+        if (pt.ember && particles.length < MAX_PARTICLES * perfScale * 0.92) {
+          addParticle({ x: pt.x, y: pt.y,
+            vx: pt.vx * 0.25 + (Math.random() * 16 - 8), vy: pt.vy * 0.25 + 12,
+            life: 0.5 + Math.random() * 0.7, maxLife: 1.2, color: pt.color,
+            grav: 46, drag: 0.94, size: Math.max(7, pt.size * 0.62),
+            ch: pick(["·", "✦", "•", "*"]), twinkle: 1,
+            twPh: Math.random() * 6.28, ember: false });
+        }
+        continue;
+      }
+      var dragF = Math.pow(pt.drag, dt * 60);
+      pt.vx *= dragF;
+      pt.vy = pt.vy * dragF + pt.grav * dt;
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.trail.unshift({ x: pt.x, y: pt.y });
+      if (pt.trail.length > 7) pt.trail.pop();
+
+      var lifeP = pt.life / pt.maxLife;
+      var alpha = Math.min(1, lifeP * 1.6);
+      if (pt.twinkle > 0) {
+        var tw = Math.sin(now * 0.02 + pt.twPh * 7);
+        alpha *= 1 - pt.twinkle * 0.75 * (0.5 + 0.5 * tw);
+        if (pt.twinkle >= 1 && tw < -0.55) alpha *= 0.08; // hard strobe blink
+      }
+      ctx.font = "700 " + pt.size.toFixed(1) + "px 'Courier New', monospace";
+      // trail
+      for (var ti = pt.trail.length - 1; ti >= 1; ti--) {
+        ctx.globalAlpha = alpha * 0.22 * (1 - ti / pt.trail.length);
+        ctx.fillStyle = pt.color;
+        ctx.fillText(pt.ch, pt.trail[ti].x, pt.trail[ti].y);
+      }
+      // bright halo while the spark is young, then the crisp glyph
+      if (lifeP > 0.55) {
+        ctx.globalAlpha = alpha * 0.20;
+        ctx.fillStyle = pt.color;
+        ctx.font = "700 " + (pt.size * 1.9).toFixed(1) + "px 'Courier New', monospace";
+        ctx.fillText(pt.ch, pt.x, pt.y);
+        ctx.font = "700 " + pt.size.toFixed(1) + "px 'Courier New', monospace";
+      }
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = pt.color;
+      ctx.fillText(pt.ch, pt.x, pt.y);
+      // water reflection: mirrored glyph, stretched sideways by ripples,
+      // plus a horizontal glint streak; brightness follows the spark
+      if (pt.y < waterY) {
+        var ryy = waterY + (waterY - pt.y) * 0.38 + Math.sin(now * 0.007 + pt.x * 0.06) * 2.4;
+        if (ryy < H - 2) {
+          var rxj = pt.x + Math.sin(now * 0.005 + pt.y * 0.09 + pt.twPh) * 4.5;
+          ctx.save();
+          ctx.translate(rxj, ryy); ctx.scale(1.7, 0.55);
+          ctx.globalAlpha = alpha * 0.55;
+          ctx.fillText(pt.ch, 0, 0);
+          ctx.restore();
+          ctx.globalAlpha = alpha * 0.38;
+          ctx.fillRect(rxj - pt.size * 0.85, ryy + pt.size * 0.32, pt.size * 1.7, 1.7);
+        }
+      }
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+
+    requestAnimationFrame(frame);
+  }
+
+  function hexA(hex, a) {
+    var r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
+    return "rgba(" + r + "," + g + "," + b + "," + Math.max(0, Math.min(1, a)).toFixed(3) + ")";
+  }
+  requestAnimationFrame(frame);
+
+  /* ================= auto show / idle ================= */
+  var lastUserAction = 0; // 0 = never; auto show runs
+  var autoTimer = null;
+  function userActed() { lastUserAction = performance.now(); }
+  function autoTick() {
+    var idle = performance.now() - lastUserAction;
+    if (lastUserAction === 0 || idle > 16000) {
+      var n = Math.random() < 0.22 ? 3 : 1;
+      for (var i = 0; i < n; i++) {
+        (function (k) {
+          setTimeout(function () {
+            launch(W * (0.14 + Math.random() * 0.72), H * (0.14 + Math.random() * 0.34),
+                   { scale: 0.9 + Math.random() * 0.45 });
+          }, k * 260);
+        })(i);
+      }
+    }
+    autoTimer = setTimeout(autoTick, 1500 + Math.random() * 1600);
+  }
+  // opening salvo
+  setTimeout(function () { launch(W * 0.5, H * 0.26, { scale: 1.35, type: "senrin" }); }, 450);
+  setTimeout(function () { launch(W * 0.24, H * 0.34, { scale: 1.05 }); }, 1050);
+  setTimeout(function () { launch(W * 0.78, H * 0.30, { scale: 1.05 }); }, 1450);
+  autoTimer = setTimeout(autoTick, 2600);
+
+  /* ================= pointer: tap & drag ================= */
+  var pointers = {};
+  function stagePos(e) {
+    var r = canvas.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+  canvas.addEventListener("pointerdown", function (e) {
+    ensureAudio(); userActed();
+    var pos = stagePos(e);
+    pointers[e.pointerId] = { x: pos.x, y: pos.y, lastBurst: 0, moved: 0 };
+    launch(pos.x, pos.y, { fast: true, scale: 0.95 + Math.random() * 0.35 });
+  });
+  canvas.addEventListener("pointermove", function (e) {
+    var p = pointers[e.pointerId];
+    if (!p) return;
+    var pos = stagePos(e);
+    var dx = pos.x - p.x, dy = pos.y - p.y;
+    p.moved += Math.sqrt(dx * dx + dy * dy);
+    p.x = pos.x; p.y = pos.y;
+    var now = performance.now();
+    if (p.moved > 26 && now - p.lastBurst > 95) {
+      p.lastBurst = now; p.moved = 0;
+      userActed();
+      smallBurst(pos.x, Math.min(pos.y, horizonY - 16));
+    }
+  });
+  function endPointer(e) { delete pointers[e.pointerId]; }
+  canvas.addEventListener("pointerup", endPointer);
+  canvas.addEventListener("pointercancel", endPointer);
+  canvas.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+
+  /* ================= toast ================= */
+  var toast = document.getElementById("toast");
+  var toastRetryFn = null;
+  function showToast(title, msg, retryFn) {
+    document.getElementById("toastTitle").textContent = title;
+    document.getElementById("toastMsg").textContent = msg;
+    toastRetryFn = retryFn || null;
+    document.getElementById("toastRetry").style.display = retryFn ? "" : "none";
+    toast.classList.add("show");
+  }
+  document.getElementById("toastClose").addEventListener("click", function () { toast.classList.remove("show"); });
+  document.getElementById("toastRetry").addEventListener("click", function () {
+    toast.classList.remove("show");
+    if (toastRetryFn) toastRetryFn();
+  });
+
+  function permErrorText(kind, err) {
+    var name = err && err.name ? err.name : "";
+    if (name === "NotAllowedError" || name === "SecurityError") {
+      return "瀏覽器擋下了" + kind + "權限。請點網址列旁的權限設定，把" + kind +
+             "改成「允許」，再按「再試一次」。用 LINE / Facebook 內建瀏覽器開啟時可能無法使用，建議改用 Safari 或 Chrome 開啟。";
+    }
+    if (name === "NotFoundError" || name === "OverconstrainedError") {
+      return "找不到可用的" + kind + "裝置，請確認裝置有" + kind + "且沒有被其他 App 占用，再試一次。";
+    }
+    if (!window.isSecureContext) {
+      return "這個頁面目前不是安全連線（HTTPS），瀏覽器不允許開啟" + kind + "。請用 https 網址開啟這個工具。";
+    }
+    return "開啟" + kind + "失敗（" + (name || "未知錯誤") + "）。請確認權限與裝置狀態後再試一次。";
+  }
+
+  /* ================= camera hand gesture ================= */
+  var btnCam = document.getElementById("btnCam");
+  var stCam = document.getElementById("stCam");
+  var camPanel = document.getElementById("camPanel");
+  var camWrap = document.getElementById("camWrap");
+  var video = document.getElementById("cam");
+  var overlay = document.getElementById("camOverlay");
+  var octx = overlay.getContext("2d");
+  var handStateEl = document.getElementById("handState");
+  var camHandle = document.getElementById("camHandle");
+  var camOn = false, camStream = null, hands = null, camRaf = 0, sending = false;
+
+  /* The stage is always 100dvh; the preview sits below it. Scrolling down
+     reveals the small preview, scrolling up hides it off-screen. Collapsing
+     removes its space entirely. In every state the video keeps playing and
+     hand tracking keeps launching fireworks at the palm position. */
+  function scrollPageTo(y) {
+    var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    window.scrollTo({ top: y, behavior: reduce ? "auto" : "smooth" });
+  }
+  function previewRevealed() { return window.scrollY > stage.clientHeight * 0.35; }
+  function updateCamHandle() {
+    if (!camOn) return;
+    if (camPanel.classList.contains("collapsed")) camHandle.textContent = "展開預覽 ⌄";
+    else if (previewRevealed()) camHandle.textContent = "回煙火 ⌃";
+    else camHandle.textContent = "手勢預覽 ⌄";
+  }
+  function revealPreview() {
+    camPanel.classList.remove("collapsed");
+    camPanel.removeAttribute("aria-hidden");
+    // let the panel regain its height before scrolling to it
+    requestAnimationFrame(function () {
+      scrollPageTo(stage.clientHeight);
+      updateCamHandle();
+    });
+  }
+  function hidePreview() { scrollPageTo(0); updateCamHandle(); }
+  camHandle.addEventListener("click", function () {
+    userActed();
+    if (camPanel.classList.contains("collapsed") || !previewRevealed()) revealPreview();
+    else hidePreview();
+  });
+  document.getElementById("camGrab").addEventListener("click", hidePreview);
+  document.getElementById("btnCollapseCam").addEventListener("click", function () {
+    // collapse: no space taken, tracking keeps running on the clipped video
+    camPanel.classList.add("collapsed");
+    camPanel.setAttribute("aria-hidden", "true");
+    hidePreview();
+  });
+  var scrollTick = false;
+  window.addEventListener("scroll", function () {
+    if (scrollTick) return;
+    scrollTick = true;
+    requestAnimationFrame(function () { scrollTick = false; updateCamHandle(); });
+  }, { passive: true });
+  // index -> {phase:'idle'|'fist', fistAt, coolUntil,
+  //           energy, px, py, pt, waving, lastWaveAt, lastOpenAt, bangUntil}
+  var handStates = {};
+
+  function setHandUI(text, cls) {
+    handStateEl.textContent = text;
+    handStateEl.className = cls || "";
+  }
+
+  function fingerExtended(lm, tip, pip) {
+    var w = lm[0];
+    var dt = Math.hypot(lm[tip].x - w.x, lm[tip].y - w.y);
+    var dp = Math.hypot(lm[pip].x - w.x, lm[pip].y - w.y);
+    return dt > dp * 1.12;
+  }
+
+  function onHandResults(results) {
+    var ow = overlay.width = camWrap.clientWidth * 2;
+    var oh = overlay.height = camWrap.clientHeight * 2;
+    octx.clearRect(0, 0, ow, oh);
+    var list = (results && results.multiHandLandmarks) || [];
+    if (!list.length) {
+      // hand lost: stop any wave firing right away (a held fist may survive
+      // a brief tracking dropout; it still expires after 3s as before)
+      for (var hk in handStates) {
+        handStates[hk].energy = 0;
+        handStates[hk].waving = false;
+        handStates[hk].px = null;
+        handStates[hk].lastOpenAt = 0;
+      }
+      setHandUI("找手中…把手放進畫面", "");
+      return;
+    }
+    var now = performance.now();
+    var uiText = "", uiCls = "", uiPrio = -1;
+    function offerUI(text, cls, prio) {
+      if (prio >= uiPrio) { uiText = text; uiCls = cls; uiPrio = prio; }
+    }
+    for (var h = 0; h < list.length; h++) {
+      var lm = list[h];
+      // draw skeleton (mirrored to match preview)
+      var CONN = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+                  [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+      octx.strokeStyle = "rgba(125,255,176,0.85)"; octx.lineWidth = 3;
+      octx.beginPath();
+      for (var c = 0; c < CONN.length; c++) {
+        var a1 = lm[CONN[c][0]], b1 = lm[CONN[c][1]];
+        octx.moveTo((1 - a1.x) * ow, a1.y * oh);
+        octx.lineTo((1 - b1.x) * ow, b1.y * oh);
+      }
+      octx.stroke();
+      octx.fillStyle = "#ffd76a";
+      for (var j = 0; j < lm.length; j++) {
+        octx.beginPath();
+        octx.arc((1 - lm[j].x) * ow, lm[j].y * oh, j === 0 ? 6 : 4, 0, 6.2832);
+        octx.fill();
+      }
+
+      var ext = 0;
+      if (fingerExtended(lm, 8, 6)) ext++;
+      if (fingerExtended(lm, 12, 10)) ext++;
+      if (fingerExtended(lm, 16, 14)) ext++;
+      if (fingerExtended(lm, 20, 18)) ext++;
+      var isFist = ext <= 1;
+      var isOpen = ext >= 3;
+
+      // palm centre -> stage position (mirror x so it matches what user sees)
+      var cx = (lm[0].x + lm[5].x + lm[9].x + lm[13].x + lm[17].x) / 5;
+      var cy = (lm[0].y + lm[5].y + lm[9].y + lm[13].y + lm[17].y) / 5;
+      var sx = (1 - cx) * W;
+      var sy = Math.max(H * 0.08, Math.min(horizonY - 40, cy * H * 0.92));
+
+      var st = handStates[h] || (handStates[h] = {
+        phase: "idle", fistAt: 0, coolUntil: 0,
+        energy: 0, px: null, py: null, pt: 0,
+        waving: false, lastWaveAt: 0, lastOpenAt: 0, bangUntil: 0
+      });
+
+      /* Wave detection: accumulate smoothed palm movement into a decaying
+         "energy". A continuously waved open hand (even a small kid-sized
+         wave, any direction) keeps energy high; a still hand lets it decay
+         to ~0 within a few hundred ms, so static open palms never fire and
+         stopping the wave stops the launches. Hysteresis (enter > exit)
+         keeps it from flickering at the threshold. */
+      if (st.px === null || now - st.pt > 400) {
+        st.px = cx; st.py = cy; st.energy = 0; st.waving = false;
+      } else {
+        var dtS = Math.max(0.001, (now - st.pt) / 1000);
+        var alpha = 1 - Math.exp(-dtS / 0.06); // smooth out landmark jitter
+        var nx = st.px + (cx - st.px) * alpha;
+        var ny = st.py + (cy - st.py) * alpha;
+        var moved = Math.min(0.06, Math.hypot(nx - st.px, ny - st.py));
+        st.energy = st.energy * Math.exp(-dtS / 0.22) + moved;
+        st.px = nx; st.py = ny;
+      }
+      st.pt = now;
+
+      if (isOpen) st.lastOpenAt = now;
+      // brief grace if finger tracking flickers to 2 extended mid-wave;
+      // a real fist (<=1) stops wave firing immediately
+      var openish = isOpen || (ext === 2 && now - st.lastOpenAt < 300);
+      if (!openish) st.waving = false;
+      else if (!st.waving && st.energy > 0.036) st.waving = true;
+      else if (st.waving && st.energy < 0.020) st.waving = false;
+
+      if (isFist && st.phase !== "fist") { st.phase = "fist"; st.fistAt = now; }
+      if (st.phase === "fist" && now - st.fistAt > 3000) st.phase = "idle"; // stale fist expires
+
+      // original single shot: fist -> open fires once at the palm
+      if (isOpen && st.phase === "fist" && now >= st.coolUntil) {
+        st.phase = "idle";
+        st.coolUntil = now + 800;
+        st.lastWaveAt = now; // wave shots follow one interval later, not instantly
+        st.bangUntil = now + 650;
+        userActed(); ensureAudio();
+        launch(sx, sy, { fast: true, scale: 1.15 + Math.random() * 0.3 });
+      }
+
+      // continuous shots while the open hand keeps waving: roughly every
+      // 0.5s for a gentle wave, tightening toward 0.3s the faster/bigger
+      // the wave. Each shot launches at the palm's current position.
+      if (st.waving && openish) {
+        var interval = Math.max(300, Math.min(500, 540 - st.energy * 1800));
+        if (now - st.lastWaveAt >= interval) {
+          st.lastWaveAt = now;
+          userActed(); ensureAudio();
+          launch(sx + (Math.random() * 24 - 12), sy + (Math.random() * 16 - 8),
+                 { fast: true, scale: 0.95 + Math.random() * 0.3 });
+        }
+        offerUI("張開晃動中，連續施放！🎆", "open", 4);
+      } else if (now < st.bangUntil) {
+        offerUI("碰！🎆", "open", 3);
+      } else if (st.phase === "fist") {
+        offerUI("握拳了…張開！", "fist", 2);
+      } else if (isOpen) {
+        offerUI("張開了！晃動手掌連續放 🖐", "open", 1);
+      } else {
+        offerUI("握拳再張開，或張開晃動 ✋", "", 0);
+      }
+    }
+    setHandUI(uiText || "找手中…", uiCls);
+  }
+
+  function camLoop() {
+    if (!camOn) return;
+    camRaf = requestAnimationFrame(camLoop);
+    if (sending || !hands || video.readyState < 2) return;
+    sending = true;
+    hands.send({ image: video }).then(function () { sending = false; },
+                                       function () { sending = false; });
+  }
+
+  function startCam() {
+    ensureAudio(); userActed();
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast("這個瀏覽器不支援鏡頭", "請改用 Safari 或 Chrome 開啟這個工具，再開啟鏡頭手勢。", null);
+      return;
+    }
+    if (typeof Hands === "undefined") {
+      showToast("手勢辨識載入失敗", "手勢辨識元件（MediaPipe）沒有載入成功，可能是網路問題。請檢查網路後再試一次；點擊與麥克風施放不受影響。", startCam);
+      return;
+    }
+    btnCam.classList.add("busy"); stCam.textContent = "開啟中…";
+    navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+      audio: false
+    }).then(function (stream) {
+      camStream = stream;
+      video.srcObject = stream;
+      return video.play();
+    }).then(function () {
+      if (!hands) {
+        hands = new Hands({
+          locateFile: function (file) {
+            return "https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/" + file;
+          }
+        });
+        hands.setOptions({
+          maxNumHands: 2, modelComplexity: 0,
+          minDetectionConfidence: 0.55, minTrackingConfidence: 0.5
+        });
+        hands.onResults(onHandResults);
+      }
+      camOn = true;
+      camPanel.classList.add("on");
+      camPanel.classList.remove("collapsed");
+      camPanel.removeAttribute("aria-hidden");
+      camHandle.classList.add("on");
+      camHandle.classList.remove("pulse");
+      void camHandle.offsetWidth; // restart the pulse animation
+      camHandle.classList.add("pulse");
+      updateCamHandle();
+      // stage stays full screen — do not scroll or resize it; the user
+      // swipes down (edge / handle / control bar) or taps the handle
+      // whenever they want to peek at the small preview below.
+      btnCam.classList.remove("busy"); btnCam.classList.add("on");
+      stCam.textContent = "張開晃動連放 · 往下滑看預覽";
+      setHandUI("找手中…把手放進畫面", "");
+      camLoop();
+    }).catch(function (err) {
+      btnCam.classList.remove("busy"); stCam.textContent = "未開啟";
+      showToast("鏡頭打不開", permErrorText("鏡頭", err), startCam);
+    });
+  }
+
+  function stopCam() {
+    camOn = false;
+    cancelAnimationFrame(camRaf);
+    if (camStream) { camStream.getTracks().forEach(function (t) { t.stop(); }); camStream = null; }
+    video.srcObject = null;
+    camPanel.classList.remove("on");
+    camPanel.classList.remove("collapsed");
+    camHandle.classList.remove("on");
+    window.scrollTo(0, 0);
+    btnCam.classList.remove("on");
+    stCam.textContent = "未開啟";
+    handStates = {};
+  }
+
+  btnCam.addEventListener("click", function () { camOn ? stopCam() : startCam(); });
+
+  /* ================= microphone bang detection ================= */
+  var btnMic = document.getElementById("btnMic");
+  var stMic = document.getElementById("stMic");
+  var micPanel = document.getElementById("micPanel");
+  var sensEl = document.getElementById("sens");
+  var meterEl = document.getElementById("meter");
+  var meterMark = document.getElementById("meterMark");
+  var micOn = false, micStream = null, analyser = null, micSource = null, micRaf = 0;
+  var bgLevel = 0.006, lastBangAt = 0, prevRms = 0;
+
+  function sensThreshold() {
+    // slider 1..10 -> absolute RMS threshold 0.16 .. 0.012 (exponential).
+    // Default 8 ≈ 0.021: a soft "碰" or light clap at arm's length clears it.
+    var s = parseInt(sensEl.value, 10);
+    return 0.16 * Math.pow(0.012 / 0.16, (s - 1) / 9);
+  }
+  function meterPct(rms) { return Math.min(100, Math.sqrt(rms) * 200); }
+  function updateMeterMark() {
+    meterMark.style.left = Math.min(98, meterPct(sensThreshold())) + "%";
+  }
+  sensEl.addEventListener("input", updateMeterMark);
+  updateMeterMark();
+
+  function micLoop() {
+    if (!micOn || !analyser) return;
+    micRaf = requestAnimationFrame(micLoop);
+    var n = analyser.fftSize;
+    var buf = new Float32Array(n);
+    analyser.getFloatTimeDomainData(buf);
+    var sum = 0, peak = 0;
+    for (var i = 0; i < n; i++) { sum += buf[i] * buf[i]; var av = Math.abs(buf[i]); if (av > peak) peak = av; }
+    var rms = Math.sqrt(sum / n);
+
+    var freq = new Uint8Array(analyser.frequencyBinCount);
+    analyser.getByteFrequencyData(freq);
+    var sr = audioCtx.sampleRate;
+    var hiStart = Math.floor(2800 / (sr / 2) * freq.length);
+    var hi = 0, lo = 0;
+    for (var f = 0; f < freq.length; f++) { if (f >= hiStart) hi += freq[f]; else lo += freq[f]; }
+    var hiRatio = hi / Math.max(1, hi + lo);
+
+    meterEl.style.width = meterPct(rms) + "%";
+
+    var now = performance.now();
+    var thr = sensThreshold();
+    // spike: clearly above both the absolute threshold and the rolling background.
+    // A strong high-frequency share (clap / "碰") lowers the bar a little.
+    var effThr = thr * (hiRatio > 0.28 ? 0.72 : 1);
+    // short sharp burst: sudden rise over the recent level (a soft "碰" or
+    // light clap), not sustained talking. Relative-to-background does most
+    // of the work; the absolute bar is deliberately low.
+    var sharpRise = rms > prevRms * 1.5 + 0.004 || peak > effThr * 4;
+    var isBang = rms > effThr && rms > bgLevel * 1.9 && peak > effThr * 1.45 && sharpRise;
+    prevRms = prevRms * 0.55 + rms * 0.45;
+    if (isBang && now - lastBangAt > 750 && now > micIgnoreUntil) {
+      lastBangAt = now;
+      userActed();
+      var tx = W * (0.30 + Math.random() * 0.40);
+      var ty = H * (0.16 + Math.random() * 0.22);
+      launch(tx, ty, { fast: true, scale: 1.35 + Math.min(0.5, rms * 1.2) });
+      if (Math.random() < 0.45) {
+        setTimeout(function () {
+          launch(W * (0.18 + Math.random() * 0.64), H * (0.20 + Math.random() * 0.24),
+                 { fast: true, scale: 0.95 });
+        }, 240);
+      }
+    } else if (now > micIgnoreUntil) {
+      // track background only when not banging / not hearing our own boom
+      bgLevel = bgLevel * 0.93 + Math.min(rms, thr * 1.2) * 0.07;
+    }
+  }
+
+  function startMic() {
+    ensureAudio(); userActed();
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast("這個瀏覽器不支援麥克風", "請改用 Safari 或 Chrome 開啟這個工具，再開啟麥克風。", null);
+      return;
+    }
+    btnMic.classList.add("busy"); stMic.textContent = "開啟中…";
+    navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      video: false
+    }).then(function (stream) {
+      micStream = stream;
+      ensureAudio();
+      micSource = audioCtx.createMediaStreamSource(stream);
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 1024; // shorter window = snappier burst detection
+      analyser.smoothingTimeConstant = 0.25;
+      micSource.connect(analyser); // analysis only, never routed to speakers
+      micOn = true;
+      bgLevel = 0.006; prevRms = 0;
+      btnMic.classList.remove("busy"); btnMic.classList.add("on");
+      stMic.textContent = "喊「碰！」施放";
+      micPanel.classList.add("on");
+      micLoop();
+    }).catch(function (err) {
+      btnMic.classList.remove("busy"); stMic.textContent = "未開啟";
+      showToast("麥克風打不開", permErrorText("麥克風", err), startMic);
+    });
+  }
+
+  function stopMic() {
+    micOn = false;
+    cancelAnimationFrame(micRaf);
+    if (micStream) { micStream.getTracks().forEach(function (t) { t.stop(); }); micStream = null; }
+    if (micSource) { try { micSource.disconnect(); } catch (e) {} micSource = null; }
+    analyser = null;
+    btnMic.classList.remove("on");
+    stMic.textContent = "未開啟";
+    micPanel.classList.remove("on");
+    meterEl.style.width = "0%";
+  }
+
+  btnMic.addEventListener("click", function () { micOn ? stopMic() : startMic(); });
+
+  /* ================= sound & fullscreen ================= */
+  var btnSound = document.getElementById("btnSound");
+  btnSound.addEventListener("click", function () {
+    ensureAudio(); userActed();
+    soundOn = !soundOn;
+    btnSound.classList.toggle("on", soundOn);
+    document.getElementById("icSound").textContent = soundOn ? "🔊" : "🔇";
+    document.getElementById("stSound").textContent = soundOn ? "開啟" : "靜音";
+    if (soundOn) launch(W * 0.5, H * 0.28, { fast: true, scale: 1.1 });
+  });
+
+  document.getElementById("btnFull").addEventListener("click", function () {
+    userActed();
+    var el = document.documentElement;
+    if (document.fullscreenElement) {
+      document.exitFullscreen && document.exitFullscreen();
+    } else if (el.requestFullscreen) {
+      el.requestFullscreen().catch(function () {
+        showToast("無法全螢幕", "這個瀏覽器或內嵌畫面不支援全螢幕，畫面本身已經是滿版，可以直接玩。", null);
+      });
+    } else {
+      showToast("無法全螢幕", "iPhone Safari 不支援網頁全螢幕按鈕，畫面本身已經是滿版，可以直接玩；或把頁面加入主畫面開啟。", null);
+    }
+  });
+
+  // first tap anywhere unlocks audio (autoplay policy)
+  document.addEventListener("pointerdown", function once() {
+    ensureAudio();
+    document.removeEventListener("pointerdown", once);
+  });
+})();
+</script>
+</body>
+</html>
